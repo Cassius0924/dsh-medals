@@ -8,6 +8,7 @@ export function safeAdd(a, b) {
 }
 
 function totalUsage(u) {
+  if (u === null || typeof u !== 'object' || Array.isArray(u)) throw new Error('Invalid usage sample');
   for (const key of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens', 'totalTokens']) {
     if ((key === 'inputTokens' || key === 'outputTokens' || u[key] !== undefined) && !isCount(u[key])) throw new Error('Invalid usage count');
   }
@@ -32,7 +33,7 @@ export function foldUsage(events, { timeZone, inheritedEventCount = 0 }) {
     }
     if (type !== 'assistant/message' && type !== 'assistant/attempt') continue;
     const u = type === 'assistant/message' && data.usage !== undefined ? data.usage : data.stream?.findLast(r => r.type === 'chunk' && r.chunk?.type === 'usage')?.chunk.usage;
-    if (!u) continue;
+    if (u === undefined) continue;
     const n = totalUsage(u);
     if (!Number.isFinite(event.time) || !isCount(data.turn) || !isCount(data.step)) throw new Error('Invalid usage event');
     const day = localDate(event.time, timeZone);

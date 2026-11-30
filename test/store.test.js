@@ -1,7 +1,7 @@
 import {tmpdir} from 'node:os';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,stat,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import * as store from '../src/store.js';
 import {settle} from '../src/awards.js';
@@ -101,4 +101,28 @@ test('ledger rejects malformed persisted usage and ledger shapes without erasing
       assert.equal(await readFile(path,'utf8'),original,`mutation ${index} overwrote the ledger`);
     }
   } finally {await rm(dir,{recursive:true,force:true});}
+});
+
+test('a failed temporary file creation releases the writer lock', async t => {
+  const dir=await mkdtemp(join(tmpdir(),'medals-temp-failure-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const path=join(dir,'a'.repeat(240));
+  const ledger=new store.Ledger(path,'UTC');
+  await assert.rejects(ledger.update(()=>{}),{code:'ENAMETOOLONG'});
+  await assert.rejects(readFile(`${path}.lock`),{code:'ENOENT'});
+});
+
+test('an unchanged ledger transaction leaves the persisted file in place', async t => {
+  const dir=await mkdtemp(join(tmpdir(),'medals-no-change-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const path=join(dir,'ledger.json');
+  const ledger=new store.Ledger(path,'UTC');
+  await ledger.update(()=>{});
+  const original=await stat(path);
+  assert.equal(await ledger.update(state=>state.initialized),false);
+  assert.equal((await stat(path)).ino,original.ino);
+
+  await ledger.update(state=>{state.initialized=true;});
+  assert.notEqual((await stat(path)).ino,original.ino);
+  assert.equal(JSON.parse(await readFile(path,'utf8')).initialized,true);
 });

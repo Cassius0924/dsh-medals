@@ -83,3 +83,106 @@ test('a committed acknowledgement survives unavailable follow-up synchronization
   fail=false;assert.equal((await service.refresh()).complete,true);
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+
+test('a failed handle close preserves the last readable usage and retries the revision', async t => {
+  const dir=await mkdtemp(join(tmpdir(),'medals-close-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const path=join(dir,'ledger.json');
+  let revision=1, tokens=1e6, closeFails=false;
+  const persistence={
+    list:async()=>[{header:{id:'s1'},revision}],
+    open:async()=>({
+      read:async offset=>({events:offset?[]:[message(tokens)]}),
+      close:async()=>{if(closeFails)throw new Error('close failed');},
+    }),
+  };
+  const service=new services.MedalsService({persistence,ledger:new Ledger(path,'UTC'),clock:()=>Date.parse('2026-10-19')});
+  await service.refresh();
+
+  revision++;tokens=60e6;closeFails=true;
+  const partial=await service.refresh();
+  assert.equal(partial.complete,false);
+  assert.equal(partial.total,1e6);
+  assert.deepEqual(partial.challenges.awards,[]);
+  assert.deepEqual(JSON.parse(await readFile(path,'utf8')).sessions.s1.daily,{'2026-10-19':1e6});
+
+  closeFails=false;
+  const recovered=await service.refresh();
+  assert.equal(recovered.complete,true);
+  assert.equal(recovered.total,60e6);
+  assert(recovered.challenges.awards.some(a=>a.ruleId==='volume-week'));
+});
+
+test('a long session is folded from a single consistent read across the fork boundary', async t => {
+  const dir=await mkdtemp(join(tmpdir(),'medals-long-session-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const sample=message(1e6);
+  const events=Array.from({length:513},(_,turn)=>({...sample,data:{...sample.data,turn}}));
+  let reads=0;
+  const persistence={
+    list:async()=>[{header:{id:'fork'},revision:1}],
+    open:async()=>({
+      inheritedEventCount:512,
+      read:async (offset=0,length=Number.MAX_SAFE_INTEGER)=>{
+        reads++;
+        return {events:events.slice(offset,offset+length)};
+      },
+      close:async()=>{},
+    }),
+  };
+  const service=new services.MedalsService({persistence,ledger:new Ledger(join(dir,'ledger.json'),'UTC'),clock:()=>Date.parse('2026-10-19')});
+  assert.equal((await service.refresh()).total,1e6);
+  assert.equal(reads,1);
+  assert.equal((await service.refresh()).total,1e6);
+  assert.equal(reads,1);
+});
+
+test('an unchanged source revision is reread if another writer replaced its ledger summary', async t => {
+  const dir=await mkdtemp(join(tmpdir(),'medals-stale-cache-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const path=join(dir,'ledger.json');
+  const makeService=(revision,tokens)=>new services.MedalsService({
+    persistence:{
+      list:async()=>[{header:{id:'s1'},revision}],
+      open:async()=>({read:async offset=>({events:offset?[]:[message(tokens)]}),close:async()=>{}}),
+    },
+    ledger:new Ledger(path,'UTC'),
+    clock:()=>Date.parse('2026-10-19'),
+  });
+  const service=makeService(1,1e6);
+  assert.equal((await service.refresh()).total,1e6);
+  assert.equal((await makeService(2,2e6).refresh()).total,2e6);
+  assert.equal((await service.refresh()).total,1e6);
+});
+
+test('activation date survives a first-day session listing failure', async t => {
+  const dir=await mkdtemp(join(tmpdir(),'medals-activation-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  let date='2026-10-19', fail=true;
+  const options={
+    ledger:new Ledger(join(dir,'ledger.json'),'UTC'),clock:()=>Date.parse(date),
+    persistence:{
+      list:async()=>{if(fail)throw new Error('list failed');return[{header:{id:'s1'},revision:1}];},
+      open:async()=>({read:async offset=>({events:offset?[]:[message(5e6)]}),close:async()=>{}}),
+    },
+  };
+  await assert.rejects(new services.MedalsService(options).refresh(),/list failed/);
+  date='2026-10-20';fail=false;
+  const result=await new services.MedalsService(options).refresh();
+  assert.equal(result.challenges.enabledOn,'2026-10-19');
+  assert.deepEqual(result.challenges.completedDays,['2026-10-19']);
+  assert(result.challenges.awards.some(a=>a.id==='daily-1:2026-10-19'));
+});
+
+test('an empty acknowledgement works before the first challenge sync', async t => {
+  const dir=await mkdtemp(join(tmpdir(),'medals-empty-ack-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const service=new services.MedalsService({
+    persistence:{list:async()=>[]},
+    ledger:new Ledger(join(dir,'ledger.json'),'UTC'),
+    clock:()=>Date.parse('2026-10-19'),
+  });
+  const result=await service.acknowledgeChallenges([]);
+  assert.equal(result.complete,true);
+  assert.deepEqual(result.challenges.unseen,[]);
+});

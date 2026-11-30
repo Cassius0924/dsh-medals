@@ -25,3 +25,11 @@ test('reported exact totals are respected; invalid and overflowing counts block 
     assert.throws(() => usage.foldUsage([event('assistant/message', invalid)], {timeZone:'UTC'}), /usage|overflow/i);
   }
 });
+
+test('an explicitly malformed usage sample fails the fold while an absent sample is allowed', () => {
+  const options={timeZone:'UTC'};
+  assert.deepEqual(usage.foldUsage([event('assistant/message',undefined)],options),{});
+  for(const value of [null,false,0,'']){
+    assert.throws(()=>usage.foldUsage([event('assistant/message',value)],options),/Invalid usage/);
+  }
+});

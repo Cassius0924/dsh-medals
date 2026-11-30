@@ -65,26 +65,34 @@ export class Ledger {
     }
     if (!lock) throw new Error('Medals ledger locked; another writer is active or a stale .lock needs recovery');
     const tmp=`${this.path}.${randomUUID()}.tmp`;
+    let temporaryExists=false;
     try {
       await lock.writeFile(String(process.pid));
-      let state;
-      try {state=validate(JSON.parse(await readFile(this.path,'utf8')));}
+      let state, previous;
+      try {previous=await readFile(this.path,'utf8');state=validate(JSON.parse(previous));}
       catch(e) {
         if(e.code!=='ENOENT') throw e;
         state={version:1,timeZone:this.timeZone,initialized:false,sessions:{},awards:[]};
       }
       const result=await change(state);
-      validate(state);
-      const file=await open(tmp,'wx',0o600);
-      try {await file.writeFile(JSON.stringify(state));await file.sync();} finally {await file.close();}
-      await rename(tmp,this.path);
+      const payload=JSON.stringify(validate(state));
+      if (payload!==previous) {
+        const file=await open(tmp,'wx',0o600);
+        temporaryExists=true;
+        try {await file.writeFile(payload);await file.sync();} finally {await file.close();}
+        await rename(tmp,this.path);
+        temporaryExists=false;
+      }
+      // A previous rename may have succeeded before its directory sync failed.
       const dir=await open(dirname(this.path),'r');
       try {await dir.sync();} finally {await dir.close();}
       return result;
     } finally {
-      await unlink(tmp).catch(e=>{if(e.code!=='ENOENT') throw e;});
-      await lock.close();
-      await unlink(lockPath);
+      try {
+        if (temporaryExists) await unlink(tmp).catch(e=>{if(e.code!=='ENOENT') throw e;});
+      } finally {
+        try {await lock.close();} finally {await unlink(lockPath);}
+      }
     }
   }
 }
