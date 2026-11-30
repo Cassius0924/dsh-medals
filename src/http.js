@@ -43,7 +43,7 @@ export function createHandler({service,uiRoot,admit=()=>({rejection:401})}) {
         if(!STATIC.test(file))return json(res,404,{error:'Not found'});
         if(req.method!=='GET'&&req.method!=='HEAD')return json(res,405,{error:'Method not allowed'});
         const content=await readFile(new URL(file,uiRoot));
-        res.writeHead(200,{'content-type':mime[file.split('.').pop()],'cache-control':'no-cache','x-content-type-options':'nosniff','referrer-policy':'same-origin','content-security-policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'self'"});
+        res.writeHead(200,{'content-type':mime[file.split('.').pop()],'cache-control':'no-cache','x-content-type-options':'nosniff','referrer-policy':'same-origin','content-security-policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'self'"});
         return res.end(req.method==='HEAD'?undefined:content);
       }
       return json(res,404,{error:'Not found'});

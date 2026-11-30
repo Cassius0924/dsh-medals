@@ -8,11 +8,12 @@
   const i18n=MedalsI18n.createI18n(new URL(location.href).searchParams.get('lang')||navigator.language);
   const t=i18n.t,date=value=>i18n.date(value),series=key=>t('series.'+key),grade=key=>t('grade.'+key);
   const fmt=n=>n>=1e9?`${i18n.number(n/1e9,{maximumFractionDigits:2})}B`:n>=1e6?`${i18n.number(n/1e6,{maximumFractionDigits:2})}M`:n>=1e3?`${i18n.number(n/1e3,{maximumFractionDigits:1})}K`:i18n.number(n??0);
-  const state={view:'collection',period:'day',hero:null,selected:null,snapshot:null,medals:[],reveal:null,debug:null,record:0,pendingAuto:true};
-  const stages=new Map();let heroStage,detailStage,revealStage,progressStages=[],lastFocus,loading=false,toastTimer,revealToken=0,dustFrame=0;
+  const state={view:'collection',period:'day',hero:null,selected:null,snapshot:null,medals:[],reveal:null,debug:null,recordId:null,pendingAuto:true};
+  const stages=new Map();let heroStage,detailStage,revealStage,progressStages=[],lastFocus,loading,toastTimer,revealToken=0,dustFrame=0;
   const pendingAcks=[];
   const awards=()=>state.snapshot.challenges.awards;
   const recordsLabel=a=>a.period==='lifetime'?t('lifetimeTotal'):a.end?t('periodRange',{start:date(a.period),end:date(a.end)}):date(a.period);
+  const recordFor=(medal,id)=>medal.records.find(record=>record.id===id)??medal.records[0];
   function requirement(m){
     if(m.metric==='growth')return t('growthRequirement',{period:t(m.unit==='week'?'weekUnit':'monthUnit'),growth:i18n.number(m.growth*100),minimum:fmt(m.minimum)});
     if(m.metric==='days')return m.perfect?t(m.unit==='week'?'perfectWeekRequirement':'perfectMonthRequirement'):t('daysRequirement',{period:t(m.unit==='lifetime'?'lifetimeScope':m.unit==='week'?'weekScope':'monthScope'),target:i18n.number(m.target)});
@@ -151,7 +152,7 @@
   }
   async function openShare(){
     const m=state.medals.find(x=>x.id===state.selected);if(!m||m.locked||m.preview)return;
-    const record=m.records[state.record]||m.records[0],token=++shareToken;
+    const record=recordFor(m,state.recordId),token=++shareToken;
     shareBlob=null;if(shareUrl)URL.revokeObjectURL(shareUrl);shareUrl='';
     $('#share-image').hidden=true;$('#share-loading').hidden=false;$('#share-note').textContent=canCopyImage()?'':t('copyUnsupported');
     $('#share-copy').disabled=true;$('#share-download').disabled=true;$('#share-dialog').showModal();$('#share-close').focus();
@@ -191,8 +192,9 @@
       $('#task-list').append(el);progressStages.push(stage(el.querySelector('canvas'),m));el.querySelector('button').addEventListener('click',()=>openDetail(m.id));
     }
   }
-  function openDetail(id){
+  function openDetail(id,recordId){
     const m=state.medals.find(m=>m.id===id);if(!m)return;state.selected=id;if(!document.activeElement?.closest('dialog'))lastFocus=document.activeElement;
+    const record=recordFor(m,recordId);state.recordId=record?.id??null;
     $('#detail-title').textContent=m.name;$('#detail-description').textContent=t('craft.'+(m.design||m.id))!=='craft.'+(m.design||m.id)?t('craft.'+(m.design||m.id)):t('numericDescription');
     $('#detail-kicker').textContent=m.preview?t('detailPreviewState',{state:t(m.locked?'unearned':'earned')}):`${series(m.series)} · ${grade(m.grade)}`;
     // One facts card: the requirement, then either the earned summary or live progress.
@@ -200,21 +202,25 @@
     const facts=m.preview?`<p class="fact-state">${esc(t('previewProgress'))}</p>`:!m.locked?`<p class="fact-state earned">${icon('check')}<span>${esc(t('earnedSince',{count:i18n.number(m.records.length),date:date(first.earnedOn)}))}</span></p>`:`${c?.percent!=null&&c.eligible!==false?`<span class="fact-bar" role="progressbar" aria-label="${esc(t('progressAria',{name:m.name}))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(c.percent)}"><span style="width:${Math.max(2,Math.min(100,c.percent))}%"></span></span>`:''}<p class="fact-state">${icon('lock')}<span>${esc(progressText(m)||t('notUnlocked'))}</span></p>`;
     $('#detail-requirement').innerHTML=`<span class="fact-label">${esc(t('factRequirement'))}</span><strong>${esc(requirement(m))}</strong>${m.metric==='days'?`<p class="fact-note">${esc(daysDefinition())}</p>`:''}${facts}`;
     $('#detail-records-block').hidden=m.locked||m.preview;$('#records-heading').textContent=t('recordsCount',{count:i18n.number(m.records.length)});
-    $('#detail-records').innerHTML=m.locked||m.preview?'':m.records.map((a,i)=>`<button type="button" class="record record-select" data-record="${i}" aria-pressed="${i===0}"><span class="record-icon">${icon('medal')}</span><span class="od-field"><span class="record-title">${esc(recordsLabel(a))}</span><span class="record-date">${esc(t('recordDate',{date:date(a.earnedOn),backfilled:a.backfilled?t('backfilled'):''}))}</span></span><span class="record-number">#${esc(a.serial)}</span></button>`).join('');
-    state.record=0;$('.rotate-controls').hidden=m.locked;$('#detail-replay').hidden=m.locked;$('#detail-share').hidden=m.locked||m.preview;$('#rotation-instructions').textContent=t(m.locked?'unlockHint':'rotateHint');$('#detail-canvas').tabIndex=m.locked?-1:0;
+    $('#detail-records').innerHTML=m.locked||m.preview?'':m.records.map((a,i)=>`<button type="button" class="record record-select" data-record="${i}" aria-pressed="${a===record}"><span class="record-icon">${icon('medal')}</span><span class="od-field"><span class="record-title">${esc(recordsLabel(a))}</span><span class="record-date">${esc(t('recordDate',{date:date(a.earnedOn),backfilled:a.backfilled?t('backfilled'):''}))}</span></span><span class="record-number">#${esc(a.serial)}</span></button>`).join('');
+    $('.rotate-controls').hidden=m.locked;$('#detail-replay').hidden=m.locked;$('#detail-share').hidden=m.locked||m.preview;$('#rotation-instructions').textContent=t(m.locked?'unlockHint':'rotateHint');$('#detail-canvas').tabIndex=m.locked?-1:0;
     $('#detail-canvas').setAttribute('aria-label',t(m.locked?'lockedCanvas':'earnedCanvas',{name:m.name}));$('#detail-canvas').classList.toggle('outline-only',m.locked);$('#detail-progress').hidden=m.preview||!m.locked;
     $('#detail-fallback').hidden=true;$('#detail-dialog').showModal();document.body.style.overflow='hidden';
-    if(!detailStage)detailStage=stage($('#detail-canvas'),m,true,$('#detail-fallback'),true);else detailStage.setMedal(m);
+    const specimen=record?{...m,period:recordsLabel(record),serial:record.serial}:m;
+    if(!detailStage)detailStage=stage($('#detail-canvas'),specimen,true,$('#detail-fallback'),true);else detailStage.setMedal(specimen);
     if(detailStage.fallback&&!m.locked)$('#detail-fallback').hidden=false;
-    $$('[data-record]').forEach(b=>b.addEventListener('click',()=>{const a=m.records[+b.dataset.record];state.record=+b.dataset.record;detailStage.setMedal({...m,period:recordsLabel(a),serial:a.serial});$$('[data-record]').forEach(o=>o.setAttribute('aria-pressed',String(o===b)));}));
+    $$('[data-record]').forEach(b=>b.addEventListener('click',()=>{const a=m.records[+b.dataset.record];state.recordId=a.id;detailStage.setMedal({...m,period:recordsLabel(a),serial:a.serial});$$('[data-record]').forEach(o=>o.setAttribute('aria-pressed',String(o===b)));}));
     $$('[data-orient]').forEach(b=>{b.classList.toggle('active',b.dataset.orient==='reset');b.setAttribute('aria-pressed',String(b.dataset.orient==='reset'));});$('#detail-close').focus();
   }
   function accept(data){const {updatedAt,...content}=data,signature=JSON.stringify(content);state.snapshot=data;if(state.signature===signature)return;state.signature=signature;rebuild();}
-  async function load(){
-    if(loading)return;loading=true;
+  function load(){
+    loading??=loadSnapshot().finally(()=>{loading=null;});
+    return loading;
+  }
+  async function loadSnapshot(){
     try {const response=await fetch('/api/dsh-medals/status',{cache:'no-store'});const data=await response.json();if(response.status===401)throw Object.assign(new Error(t('apiAuth')),{localized:true});if(!data.challenges)throw Object.assign(new Error(apiError(data.errorCode)||t('syncFailed')),{localized:true});accept(data);
       renderSyncStatus();reportUnseen();maybeAutoReveal();
-    }catch(e){$('#sync-status').hidden=false;$('#sync-status').textContent=t('syncError',{error:e.localized?e.message:t('apiNetwork')});$('#sync-retry').hidden=false;}finally{loading=false;}
+    }catch(e){$('#sync-status').hidden=false;$('#sync-status').textContent=t('syncError',{error:e.localized?e.message:t('apiNetwork')});$('#sync-retry').hidden=false;}
   }
   // Unseen awards play one by one, oldest first; replays reuse the same stage without acknowledging.
   function reveal(){
@@ -223,9 +229,9 @@
     if(!queue.length)return;
     state.reveal={mode:'new',queue,index:0,acked:new Set()};openReveal();
   }
-  function replay(id,record=0){
+  function replay(id,recordId){
     const m=state.medals.find(m=>m.id===id);if(!m||m.locked)return;
-    const a=m.records[record]||m.records[0],focus=lastFocus;
+    const a=recordFor(m,recordId),focus=lastFocus;
     state.reveal={mode:'replay',queue:[{...a,ruleId:id}],index:0,acked:new Set()};
     if($('#detail-dialog').open)$('#detail-dialog').close();
     lastFocus=focus;openReveal();
@@ -257,13 +263,18 @@
   }
   function ackCurrent(){
     const r=state.reveal;if(!r||r.mode!=='new')return;const a=r.queue[r.index];if(r.acked.has(a.id))return;r.acked.add(a.id);
-    pendingAcks.push(fetch('/api/dsh-medals/challenges/ack',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({ids:[a.id]})}).then(res=>{if(!res.ok)throw new Error();}));
+    pendingAcks.push(fetch('/api/dsh-medals/challenges/ack',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({ids:[a.id]})}).then(res=>res.ok,()=>false));
   }
   function nextReveal(){const r=state.reveal;if(!r||r.index>=r.queue.length-1)return;ackCurrent();r.index++;playReveal();$('#reveal-dialog').focus();}
   async function closeReveal(detail=false){
     const r=state.reveal;if(!r)return;ackCurrent();const a=r.queue[r.index];state.reveal=null;revealToken++;stopDust();$('#reveal-dialog').close();
-    if(r.mode==='new'){const results=await Promise.allSettled(pendingAcks.splice(0));if(results.some(x=>x.status==='rejected'))toast(t('ackFailed'));await load();}
-    if(detail)openDetail(a.ruleId);
+    if(r.mode==='new'){
+      const results=await Promise.all(pendingAcks.splice(0));
+      if(results.includes(false))toast(t('ackFailed'));
+      await loading;
+      await load();
+    }
+    if(detail)openDetail(a.ruleId,a.id);
   }
   // A dozen slow gold motes drift out from the medal as it lands, then fade.
   function dust(){
@@ -312,7 +323,7 @@
   $('#detail-progress').addEventListener('click',()=>{state.period=state.medals.find(m=>m.id===state.selected).unit;$('#detail-dialog').close();setView('progress');$('#progress-title').focus();});
   $$('[data-orient]').forEach(b=>b.addEventListener('click',()=>{detailStage?.orient(b.dataset.orient);$$('[data-orient]').forEach(o=>{o.classList.toggle('active',o===b);o.setAttribute('aria-pressed',String(o===b));});}));
   $('#reveal-trigger').addEventListener('click',reveal);$('#reveal-close').addEventListener('click',()=>closeReveal());$('#reveal-next').addEventListener('click',nextReveal);$('#reveal-replay').addEventListener('click',()=>{if(state.reveal)playReveal();});
-  $('#detail-replay').addEventListener('click',()=>replay(state.selected,state.record));
+  $('#detail-replay').addEventListener('click',()=>replay(state.selected,state.recordId));
   $('#detail-share').addEventListener('click',()=>void openShare());$('#share-close').addEventListener('click',()=>$('#share-dialog').close());
   $('#share-copy').addEventListener('click',()=>void copyShare());$('#share-download').addEventListener('click',downloadShare);
   $('#share-dialog').addEventListener('close',()=>{shareToken++;});$('#reveal-later').addEventListener('click',()=>closeReveal());$('#reveal-view').addEventListener('click',()=>closeReveal(true));
@@ -336,8 +347,8 @@
   function setLocale(value){
     const previous=i18n.locale;i18n.setLocale(value);if(previous===i18n.locale)return;
     localize();if(!state.snapshot)return;
-    const detailOpen=$('#detail-dialog').open,selected=state.selected;
-    rebuild();renderSyncStatus();if(detailOpen)openDetail(selected);revealText();
+    const detailOpen=$('#detail-dialog').open,{selected,recordId}=state;
+    rebuild();renderSyncStatus();if(detailOpen)openDetail(selected,recordId);revealText();
   }
   window.addEventListener('message',event=>{
     if(event.source!==window.parent||event.origin!==location.origin||window.parent===window)return;

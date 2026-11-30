@@ -51,6 +51,17 @@ try{
     assert.equal(await page.locator('.rotate-controls').isVisible(),true);
     await page.locator('[data-orient="back"]').click();
     if(language==='en')await noChinese();
+    if(language==='en'){
+      await page.locator('#detail-share').click();
+      const preview=page.locator('#share-image');
+      await preview.waitFor();
+      await preview.evaluate(img=>img.decode());
+      assert.deepEqual(await preview.evaluate(img=>[img.naturalWidth,img.naturalHeight]),[1080,1350]);
+      const download=page.waitForEvent('download');
+      await page.locator('#share-download').click();
+      assert.match((await download).suggestedFilename(),/^dsh-medal-.+-\d+\.png$/);
+      await page.locator('#share-close').click();
+    }
     await page.locator('#detail-close').click();
     await page.locator('#collection-grid [data-medal="daily-1"]').click();
     assert.equal(await page.locator('.rotate-controls').isVisible(),false);
@@ -71,13 +82,31 @@ try{
   await page.evaluate(()=>dispatchEvent(new Event('focus')));
   await page.locator('#reveal-trigger').waitFor();await page.locator('#reveal-trigger').click();
   await noChinese();
-  const unseen=(await service.refresh()).challenges.unseen.length;
-  const acknowledged=page.waitForResponse(r=>r.url().endsWith('/challenges/ack'));
-  const resynced=page.waitForResponse(r=>r.url().endsWith('/status'));
-  await page.locator('#reveal-close').click();
-  await page.waitForFunction(()=>!document.querySelector('#reveal-dialog').open);
-  await acknowledged;await resynced;
-  assert.equal((await service.refresh()).challenges.unseen.length,unseen-1);
+  const beforeAck=await service.refresh(),unseen=beforeAck.challenges.unseen.length;
+  assert(unseen>1);
+  await page.route('**/api/dsh-medals/challenges/ack',route=>route.fulfill({status:503,json:{}}),{times:1});
+  const refused=page.waitForResponse(r=>r.url().endsWith('/challenges/ack')&&r.status()===503);
+  await page.locator('#reveal-next').click();
+  await (await refused).finished();
+  await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,0)));
+  assert.deepEqual(errors,[],'acknowledgement errors are handled while the next medal is open');
+  const releasePoll=Promise.withResolvers();
+  await page.route('**/api/dsh-medals/status',async route=>{
+    await releasePoll.promise;
+    await route.fulfill({status:200,json:beforeAck});
+  },{times:1});
+  try {
+    const heldPoll=page.waitForRequest(r=>r.url().endsWith('/status'));
+    await page.evaluate(()=>dispatchEvent(new Event('focus')));
+    await heldPoll;
+    const acknowledged=page.waitForResponse(r=>r.url().endsWith('/challenges/ack'));
+    await page.locator('#reveal-close').click();
+    await page.waitForFunction(()=>!document.querySelector('#reveal-dialog').open);
+    await acknowledged;
+    assert.equal((await service.refresh()).challenges.unseen.length,unseen-1);
+    await page.locator('#toast').filter({hasText:'The notification could not be acknowledged'}).waitFor();
+  } finally {releasePoll.resolve();}
+  await page.locator('#reveal-trigger-label').filter({hasText:new RegExp(`^${unseen-1} `)}).waitFor({timeout:3000});
   await page.route('**/api/dsh-medals/status',route=>route.fulfill({status:503,json:{errorCode:'UNAVAILABLE'}}),{times:1});
   await page.evaluate(()=>dispatchEvent(new Event('focus')));
   await page.locator('#sync-status').filter({hasText:'Medals cannot read sessions'}).waitFor();
@@ -96,6 +125,28 @@ try{
   assert.equal(await frame.locator('[data-period="week"]').getAttribute('aria-pressed'),'true');
   await page.evaluate(()=>document.querySelector('iframe').contentWindow.postMessage({type:'dsh-medals:locale',locale:'zh'},location.origin));
   await frame.locator('#progress-title').filter({hasText:'本周挑战'}).waitFor();
+  await frame.locator('[data-view="collection"]').click();
+  await frame.locator('#collection-grid [data-medal="volume-week"]').click();
+  const records=frame.locator('#detail-records [data-record]');
+  assert.equal(await records.count(),2);
+  const older=records.nth(1),serial=await older.locator('.record-number').textContent();
+  await older.click();
+  await page.evaluate(()=>document.querySelector('iframe').contentWindow.postMessage({type:'dsh-medals:locale',locale:'en'},location.origin));
+  await frame.locator('#detail-title').filter({hasText:'Stellar Orbit'}).waitFor();
+  assert.equal(await older.getAttribute('aria-pressed'),'true');
+
+  events.push({type:'assistant/message',time:Date.parse('2026-09-27T04:00:00Z'),data:{turn:3,step:0,usage:{inputTokens:55e6,outputTokens:0}}});revision++;
+  await frame.locator('body').evaluate(()=>dispatchEvent(new Event('focus')));
+  await frame.locator('#collection-grid [data-medal="volume-week"] .medal-meta').filter({hasText:'×3'}).waitFor({state:'attached'});
+  await frame.locator('#detail-share').click();
+  const selectedDownload=page.waitForEvent('download');
+  await frame.locator('#share-download').click();
+  assert((await selectedDownload).suggestedFilename().endsWith(`-${serial.slice(1)}.png`));
+  await frame.locator('#share-close').click();
+  await frame.locator('#detail-replay').click();
+  assert.match(await frame.locator('#reveal-description').textContent(),new RegExp(`${serial}$`));
+  await frame.locator('#reveal-view').click();
+  assert.equal(await frame.locator('#detail-records [aria-pressed="true"] .record-number').textContent(),serial);
   assert.deepEqual(errors,[]);
   console.log(JSON.stringify({passed:true,languages:['zh','en'],liveLocaleSwitch:true,pollRetainsCollection:true,measurements,errors}));
 }finally{await browser.close();await new Promise(r=>server.close(r));await rm(dir,{recursive:true,force:true});}
